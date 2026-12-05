@@ -1,0 +1,133 @@
+name: Prepare profile media
+
+on:
+  workflow_dispatch:
+    inputs:
+      calendar:
+        description: Request the annual GitHub contribution calendar
+        type: boolean
+        default: false
+      publish:
+        description: Publish validated files to the profile-media branch
+        type: boolean
+        default: false
+  # Enable separately after the manual dry run and explicit approval.
+  # schedule:
+  #   - cron: '27 12 * * 1'
+
+permissions: {}
+
+concurrency:
+  group: profile-media
+  cancel-in-progress: false
+
+jobs:
+  generate:
+    if: github.repository == 'EderVMm/EderVMm' && github.event.repository.private == false && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: node scripts/profile-media.mjs live generated
+        env:
+          PROFILE_CALENDAR: ${{ inputs.calendar == true || github.event_name == 'schedule' }}
+          GITHUB_TOKEN: ${{ (inputs.calendar == true || github.event_name == 'schedule') && github.token || '' }}
+      - id: artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: generated-${{ github.run_attempt }}
+          path: generated/
+          if-no-files-found: error
+          retention-days: 1
+
+  validate:
+    needs: generate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: read
+    outputs:
+      manifest: ${{ steps.check.outputs.manifest }}
+      artifact: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.generate.outputs.artifact }}
+          merge-multiple: true
+          path: validated
+      - id: check
+        shell: bash
+        run: |
+          pwsh -NoProfile -File scripts/validate-profile-media.ps1 -Directory validated
+          (cd validated && sha256sum -- *.svg > SHA256SUMS)
+          manifest="$(sha256sum validated/SHA256SUMS)"
+          printf 'manifest=%s\n' "${manifest%% *}" >> "$GITHUB_OUTPUT"
+      - id: artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: validated-${{ github.run_attempt }}
+          path: validated/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: inputs.publish == true || github.event_name == 'schedule'
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.validate.outputs.artifact }}
+          merge-multiple: true
+          path: validated
+      - name: Publish only verified profile assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_SHA: ${{ needs.validate.outputs.manifest }}
+        run: |
+          assets="$PWD/validated"
+          [[ "$MANIFEST_SHA" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$MANIFEST_SHA" "$assets/SHA256SUMS" | sha256sum -c -
+          (cd "$assets" && sha256sum -c --strict SHA256SUMS)
+
+          git init publish
+          cd publish
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          gh auth setup-git --hostname github.com
+          branch=profile-media
+          if git ls-remote --exit-code --heads origin "refs/heads/$branch"; then
+            git fetch --depth=1 origin "refs/heads/$branch"
+            git switch -c "$branch" FETCH_HEAD
+          else
+            status=$?
+            [[ "$status" == 2 ]] || exit "$status"
+            git switch --orphan "$branch"
+          fi
+
+          files=()
+          for file in activity-dark.svg activity-dark-static.svg activity-light.svg activity-light-static.svg stats.svg streak.svg languages.svg; do
+            if grep -Eq "^[0-9a-f]{64}  ${file%.svg}\\.svg$" "$assets/SHA256SUMS"; then
+              grep -Fqx "$(cd "$assets" && sha256sum -- "$file")" "$assets/SHA256SUMS"
+              install -m 0644 -T "$assets/$file" "$file"
+              files+=("$file")
+            fi
+          done
+          (( ${#files[@]} > 0 ))
+          git add -- "${files[@]}"
+          if git diff --cached --quiet; then exit 0; fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'Refresh profile media'
+          git push origin "HEAD:refs/heads/$branch"
