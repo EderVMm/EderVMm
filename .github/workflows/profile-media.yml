@@ -11,9 +11,8 @@ on:
         description: Publish validated files to the profile-media branch
         type: boolean
         default: false
-  # Enable separately after the manual dry run and explicit approval.
-  # schedule:
-  #   - cron: '27 12 * * 1'
+  schedule:
+    - cron: '27 12 * * 1'
 
 permissions: {}
 
