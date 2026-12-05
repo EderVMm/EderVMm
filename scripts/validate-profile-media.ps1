@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Directory,
-    [switch]$Demo
+    [switch]$Demo,
+    [switch]$RequireCalendar
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,6 +12,9 @@ $required = @(
 $annualFiles = $required + @('stats.svg', 'streak.svg')
 $allowedFiles = $annualFiles + 'languages.svg'
 $files = @(Get-ChildItem -LiteralPath $Directory -Force)
+if ($RequireCalendar -and ($Demo -or ($annualFiles | Where-Object { $_ -cnotin $files.Name }))) {
+    throw 'Required annual calendar package is incomplete'
+}
 if (-not $files.Count -or ($files | Where-Object {
     $_.PSIsContainer -or $_.LinkType -or $_.Name -cnotin $allowedFiles -or $_.Length -gt 60000
 })) { throw 'Unexpected asset name, type or size' }
@@ -91,7 +95,7 @@ foreach ($file in $files) {
         })
         if ($styles.Count -ne [int](-not $isStatic) -or
             (-not $isStatic -and $styles[0].InnerText -notmatch 'prefers-reduced-motion: no-preference') -or
-            $cells.Count -lt 365 -or $cells.Count -gt 367 -or
+            $cells.Count -ne 365 -or
             [bool]($root.InnerText -match 'Demonstração / Demo') -ne [bool]$Demo) {
             throw "Invalid activity artwork: $($file.Name)"
         }
@@ -143,18 +147,15 @@ foreach ($file in $files) {
 if ($calendarKey -and -not $Demo) {
     $sum = ($calendarCounts | Measure-Object -Sum).Sum
     $active = @($calendarCounts | Where-Object { $_ -gt 0 }).Count
-    $longest = $running = $beforeLast = 0
+    $longest = $running = 0
     foreach ($count in $calendarCounts) {
-        $beforeLast = $running
         $running = if ($count -eq 0) { 0 } else { $running + 1 }
         $longest = [math]::Max($longest, $running)
     }
-    # Generation and validation can straddle midnight while the latest day is still empty.
-    $current = if ($calendarCounts[-1] -eq 0) { 0, $beforeLast } else { $running }
     $stats = $cardNumbers['stats.svg']
     $streak = $cardNumbers['streak.svg']
     if ($stats.Count -ne 2 -or $stats[0] -ne $sum -or $stats[1] -ne $active -or
-        $streak.Count -ne 2 -or $streak[1] -ne $longest -or $streak[0] -notin $current) {
+        $streak.Count -ne 2 -or $streak[1] -ne $longest -or $streak[0] -ne $running) {
         throw 'Card metrics disagree with the calendar'
     }
 }

@@ -39,7 +39,7 @@ jobs:
           PROFILE_CALENDAR: ${{ inputs.calendar == true || github.event_name == 'schedule' }}
           GITHUB_TOKEN: ${{ (inputs.calendar == true || github.event_name == 'schedule') && github.token || '' }}
       - id: artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: generated-${{ github.run_attempt }}
           path: generated/
@@ -59,20 +59,24 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           artifact-ids: ${{ needs.generate.outputs.artifact }}
           merge-multiple: true
           path: validated
       - id: check
         shell: bash
+        env:
+          REQUIRE_CALENDAR: ${{ inputs.calendar == true || github.event_name == 'schedule' }}
         run: |
-          pwsh -NoProfile -File scripts/validate-profile-media.ps1 -Directory validated
+          flags=()
+          if [[ "$REQUIRE_CALENDAR" == true ]]; then flags+=(-RequireCalendar); fi
+          pwsh -NoProfile -File scripts/validate-profile-media.ps1 -Directory validated "${flags[@]}"
           (cd validated && sha256sum -- *.svg > SHA256SUMS)
           manifest="$(sha256sum validated/SHA256SUMS)"
           printf 'manifest=%s\n' "${manifest%% *}" >> "$GITHUB_OUTPUT"
       - id: artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: validated-${{ github.run_attempt }}
           path: validated/
@@ -87,7 +91,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           artifact-ids: ${{ needs.validate.outputs.artifact }}
           merge-multiple: true

@@ -110,12 +110,7 @@ async function renderCalendar(directory, days, demo = false) {
     if (count > 0) active++;
     longest = Math.max(longest, running);
   }
-  const today = dateKey(Date.now());
   const last = days.at(-1).date;
-  const todayIsEmpty = last === today && counts.at(-1) === 0;
-  const activeTail = todayIsEmpty ? counts.slice(0, -1) : counts;
-  const finalZero = activeTail.lastIndexOf(0);
-  const current = activeTail.length - finalZero - 1;
   const period = `${days[0].date} — ${last}`;
   await Promise.all([
     writeFile(join(directory, 'stats.svg'), card('GitHub Stats', 'Calendário anual / Annual calendar', [
@@ -123,7 +118,7 @@ async function renderCalendar(directory, days, demo = false) {
       ['Dias ativos / Active days', active],
     ], period)),
     writeFile(join(directory, 'streak.svg'), card('Contribution Streak', 'Dias consecutivos / Consecutive days', [
-      ['Atual / Current', current], ['Maior no período / Longest in period', longest],
+      ['Atual / Current', running], ['Maior no período / Longest in period', longest],
     ], period)),
   ]);
 }

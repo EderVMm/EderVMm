@@ -1,7 +1,18 @@
 const ACCOUNT = 'EderVMm';
 export const DAY = 86_400_000;
+const ANNUAL_DAYS = 365;
 export const dateKey = (time) => new Date(time).toISOString().slice(0, 10);
 export const LEVELS = ['NONE', 'FIRST_QUARTILE', 'SECOND_QUARTILE', 'THIRD_QUARTILE', 'FOURTH_QUARTILE'];
+
+function annualWindow(now) {
+  const midnight = Math.floor(now / DAY) * DAY;
+  return { start: midnight - ANNUAL_DAYS * DAY, end: midnight - 1 };
+}
+
+function diagnosticDate(value) {
+  const instant = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(instant) ? new Date(instant).toISOString() : null;
+}
 
 async function github(url, options = {}) {
   const response = await fetch(new URL(url, 'https://api.github.com'), {
@@ -18,6 +29,14 @@ async function github(url, options = {}) {
   return response;
 }
 
+async function readGitHubJson(response) {
+  try {
+    return await response.json();
+  } catch {
+    throw new Error('GitHub returned invalid JSON');
+  }
+}
+
 export function validateCalendar(collection, now = Date.now()) {
   if (collection?.restrictedContributionsCount !== 0 || collection.hasAnyRestrictedContributions !== false) {
     throw new Error('The calendar may include restricted contributions');
@@ -28,39 +47,49 @@ export function validateCalendar(collection, now = Date.now()) {
     throw new Error('Invalid calendar structure');
   }
   const days = calendar.weeks.flatMap((week) => week.contributionDays);
-  if (days.length < 365 || days.length > 367) throw new Error('Expected a complete annual window');
-  let previous = null;
+  const { start, end } = annualWindow(now);
+  const startedAt = diagnosticDate(collection.startedAt);
+  const endedAt = diagnosticDate(collection.endedAt);
+  const details = JSON.stringify({
+    from: new Date(start).toISOString(), to: new Date(end).toISOString(),
+    startedAt, endedAt, firstDay: diagnosticDate(days[0]?.date),
+    lastDay: diagnosticDate(days.at(-1)?.date), days: days.length,
+  });
+  // GraphQL may serialize the inclusive last second without fractional precision.
+  if (Date.parse(startedAt) !== start ||
+      ![end, end - 999].includes(Date.parse(endedAt))) {
+    throw new Error(`Unexpected calendar bounds: ${details}`);
+  }
+  if (days.length !== ANNUAL_DAYS) throw new Error(`Expected a complete annual window: ${details}`);
   let total = 0;
-  for (const day of days) {
+  for (const [index, day] of days.entries()) {
     const { date, contributionCount, contributionLevel } = day ?? {};
-    const time = Date.parse(date);
-    if (!Number.isFinite(time) || dateKey(time) !== date ||
-        (previous !== null && time - previous !== DAY) ||
-        !Number.isSafeInteger(contributionCount) || contributionCount < 0 ||
+    if (date !== dateKey(start + index * DAY)) throw new Error(`Invalid or missing calendar day: ${details}`);
+    if (!Number.isSafeInteger(contributionCount) || contributionCount < 0 ||
         !LEVELS.includes(contributionLevel) || (contributionCount === 0) !== (contributionLevel === 'NONE')) {
-      throw new Error('Invalid or missing calendar day');
+      throw new Error('Invalid calendar contribution count or level');
     }
-    previous = time;
     total += contributionCount;
   }
-  const today = Date.parse(dateKey(now));
-  if (previous < today - DAY || previous > today ||
-      !Number.isSafeInteger(total) || total !== calendar.totalContributions) {
-    throw new Error('Stale calendar or inconsistent contribution total');
+  if (!Number.isSafeInteger(total) || total !== calendar.totalContributions) {
+    throw new Error('Inconsistent contribution total');
   }
   return days;
 }
 
-export async function fetchCalendar(token) {
+export async function fetchCalendar(token, now = Date.now()) {
   if (!token) throw new Error('GITHUB_TOKEN unavailable');
+  const { start, end } = annualWindow(now);
   const response = await github('/graphql', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      query: `query ($login: String!) {
+      query: `query ($login: String!, $from: DateTime!, $to: DateTime!) {
         user(login: $login) {
           login
-          contributionsCollection {
+          contributionsCollection(from: $from, to: $to) {
+            startedAt
+            endedAt
             restrictedContributionsCount
             hasAnyRestrictedContributions
             contributionCalendar {
@@ -70,14 +99,16 @@ export async function fetchCalendar(token) {
           }
         }
       }`,
-      variables: { login: ACCOUNT },
+      variables: { login: ACCOUNT, from: new Date(start).toISOString(), to: new Date(end).toISOString() },
     }),
   });
-  const { data, errors } = await response.json();
+  const { data, errors } = (await readGitHubJson(response)) ?? {};
   if (errors?.length || data?.user?.login?.toLowerCase() !== ACCOUNT.toLowerCase()) {
     throw new Error('GitHub did not return the requested calendar');
   }
-  return validateCalendar(data.user.contributionsCollection);
+  const days = validateCalendar(data.user.contributionsCollection, now);
+  console.info(`Calendar window: ${days[0].date} to ${days.at(-1).date} UTC (${days.length} days)`);
+  return days;
 }
 
 export async function fetchLanguageTotals() {
@@ -86,7 +117,7 @@ export async function fetchLanguageTotals() {
   // Read only the account's public listing metadata. No repository contents or language endpoints.
   for (let page = 1; page <= 10; page++) {
     const response = await github(`/users/${ACCOUNT}/repos?type=owner&per_page=100&page=${page}`);
-    const repositories = await response.json();
+    const repositories = await readGitHubJson(response);
     if (!Array.isArray(repositories) || repositories.length > 100) throw new Error('Invalid public listing');
     for (const repository of repositories) {
       const { id, private: isPrivate, owner, fork, language } = repository ?? {};
